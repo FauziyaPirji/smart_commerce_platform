@@ -114,6 +114,7 @@ const CartPage = () => {
   const [imageErrors, setImageErrors] = useState({});
   const [vendorLogoErrors, setVendorLogoErrors] = useState({});
   const [savingToWishlist, setSavingToWishlist] = useState({});
+  const [editingQty, setEditingQty] = useState({});
 
   const handleImageError = (id) =>
     setImageErrors((prev) => ({ ...prev, [id]: true }));
@@ -249,6 +250,69 @@ const CartPage = () => {
             const pId = ci.product?._id || ci.product?.id;
             return String(pId) === String(productId)
               ? { ...ci, quantity: newQty }
+              : ci;
+          }),
+        );
+        window.dispatchEvent(new Event("cartUpdated"));
+      } catch (_) {}
+    }
+  };
+
+  // SET QUANTITY DIRECTLY (used by typed input)
+  const handleSetQty = async (productId, newQty) => {
+    const item = cartItems.find(
+      (ci) =>
+        String(ci.product?._id || ci.product?.id || ci.product) ===
+        String(productId),
+    );
+    if (!item) return;
+
+    const availableStock = item.product?.stock ?? Infinity;
+    const clampedQty = Math.max(1, Math.min(newQty, availableStock));
+
+    if (clampedQty === (item.quantity || 1)) return; // no change
+
+    if (isLoggedIn()) {
+      try {
+        const res = await axios.put(
+          `${API_BASE_URL}/cart/${productId}`,
+          { quantity: clampedQty },
+          {
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${getToken()}`,
+            },
+          },
+        );
+        if (res.data.success) {
+          setCartItems((prev) =>
+            prev.map((ci) => {
+              const pId = ci.product?._id || ci.product?.id;
+              return String(pId) === String(productId)
+                ? { ...ci, quantity: clampedQty }
+                : ci;
+            }),
+          );
+          window.dispatchEvent(new Event("cartUpdated"));
+        }
+      } catch (err) {
+        handleAuthError(err);
+      }
+    } else {
+      try {
+        const stored = JSON.parse(localStorage.getItem("cart") || "[]");
+        const updated = stored.map((p) => {
+          const pId = p._id || p.id;
+          return String(pId) === String(productId)
+            ? { ...p, quantity: clampedQty }
+            : p;
+        });
+        localStorage.setItem("cart", JSON.stringify(updated));
+        setCartItems((prev) =>
+          prev.map((ci) => {
+            const pId = ci.product?._id || ci.product?.id;
+            return String(pId) === String(productId)
+              ? { ...ci, quantity: clampedQty }
               : ci;
           }),
         );
@@ -789,38 +853,115 @@ const CartPage = () => {
                               {/* CONTROLS */}
                               <div className="mt-3 flex flex-wrap items-center gap-3">
                                 {/* Qty stepper is hidden for vacation items — ordering is blocked */}
-                                {!isItemVacation && (
-                                  <div className="flex items-center overflow-hidden rounded-lg border border-border bg-background">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleQty(pId, -1)}
-                                      disabled={quantity <= 1}
-                                      className="grid size-8 place-items-center transition hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
-                                      aria-label="Decrease quantity"
-                                    >
-                                      <Minus size={13} />
-                                    </button>
-                                    <span className="grid min-w-9 place-items-center text-xs font-bold">
-                                      {quantity}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleQty(pId, 1)}
-                                      disabled={
-                                        isOutOfStock || isMaxStockReached
-                                      }
-                                      title={
-                                        isMaxStockReached
-                                          ? `Only ${stock} available in stock`
-                                          : "Increase quantity"
-                                      }
-                                      className="grid size-8 place-items-center transition hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
-                                      aria-label="Increase quantity"
-                                    >
-                                      <Plus size={13} />
-                                    </button>
-                                  </div>
-                                )}
+                                {!isItemVacation && (() => {
+                                  const rawInput = editingQty[pId];
+                                  const isEditing = rawInput !== undefined;
+                                  const inputVal = isEditing ? rawInput : String(quantity);
+                                  const parsedInput = parseInt(inputVal, 10);
+                                  const inputExceedsStock =
+                                    stock !== undefined && !isNaN(parsedInput) && parsedInput > stock;
+                                  const inputBelowMin = !isNaN(parsedInput) && parsedInput < 1;
+                                  const inputInvalid = isNaN(parsedInput) || inputBelowMin || inputExceedsStock;
+
+                                  return (
+                                    <div className="flex flex-col gap-1">
+                                      <div
+                                        className={`flex items-center overflow-hidden rounded-lg border bg-background transition ${
+                                          inputInvalid && isEditing
+                                            ? "border-rose-400 ring-1 ring-rose-300"
+                                            : "border-border"
+                                        }`}
+                                      >
+                                        {/* Minus button */}
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingQty((prev) => ({ ...prev, [pId]: undefined }));
+                                            handleQty(pId, -1);
+                                          }}
+                                          disabled={quantity <= 1}
+                                          className="grid size-8 shrink-0 place-items-center transition hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
+                                          aria-label="Decrease quantity"
+                                        >
+                                          <Minus size={13} />
+                                        </button>
+
+                                        {/* Editable quantity input */}
+                                        <input
+                                          type="text"
+                                          inputMode="numeric"
+                                          pattern="[0-9]*"
+                                          value={inputVal}
+                                          onChange={(e) => {
+                                            const digits = e.target.value.replace(/\D/g, "");
+                                            setEditingQty((prev) => ({ ...prev, [pId]: digits }));
+                                          }}
+                                          onFocus={(e) => {
+                                            setEditingQty((prev) => ({ ...prev, [pId]: String(quantity) }));
+                                            e.target.select();
+                                          }}
+                                          onBlur={() => {
+                                            const parsed = parseInt(editingQty[pId], 10);
+                                            if (!editingQty[pId] || isNaN(parsed) || parsed < 1) {
+                                              // Revert to current quantity
+                                              setEditingQty((prev) => ({ ...prev, [pId]: undefined }));
+                                            } else {
+                                              handleSetQty(pId, parsed);
+                                              setEditingQty((prev) => ({ ...prev, [pId]: undefined }));
+                                            }
+                                          }}
+                                          onKeyDown={(e) => {
+                                            if (e.key === "Enter") {
+                                              e.target.blur(); // triggers onBlur → commit
+                                            }
+                                            if (e.key === "Escape") {
+                                              setEditingQty((prev) => ({ ...prev, [pId]: undefined }));
+                                              e.target.blur();
+                                            }
+                                          }}
+                                          className="w-10 bg-transparent text-center text-xs font-bold outline-none"
+                                          aria-label="Quantity"
+                                        />
+
+                                        {/* Plus button */}
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingQty((prev) => ({ ...prev, [pId]: undefined }));
+                                            handleQty(pId, 1);
+                                          }}
+                                          disabled={isOutOfStock || isMaxStockReached}
+                                          title={
+                                            isMaxStockReached
+                                              ? `Only ${stock} available in stock`
+                                              : "Increase quantity"
+                                          }
+                                          className="grid size-8 shrink-0 place-items-center transition hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
+                                          aria-label="Increase quantity"
+                                        >
+                                          <Plus size={13} />
+                                        </button>
+                                      </div>
+
+                                      {/* Inline validation messages */}
+                                      {isEditing && inputExceedsStock && (
+                                        <p className="text-[10px] font-semibold text-rose-600">
+                                          Max {stock} available
+                                        </p>
+                                      )}
+                                      {isEditing && inputBelowMin && !isNaN(parsedInput) && (
+                                        <p className="text-[10px] font-semibold text-rose-600">
+                                          Minimum qty is 1
+                                        </p>
+                                      )}
+                                      {isEditing && !inputInvalid && (
+                                        <p className="text-[10px] text-slate-400">
+                                          Press Enter to confirm
+                                        </p>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
 
                                 {!isItemVacation &&
                                   isMaxStockReached &&

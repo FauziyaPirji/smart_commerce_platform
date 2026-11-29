@@ -36,7 +36,7 @@ import {
 
 // Dynamically use localhost for development with fallback
 const API_BASE_URL =
-  process.env.REACT_APP_API_URL || "http://localhost:5000/api";
+  process.env.REACT_APP_API_URL || "https://smart-commerce-platform-backend.onrender.com/api";
 
 /* ============================================================================
    HELPERS & FORMATTERS
